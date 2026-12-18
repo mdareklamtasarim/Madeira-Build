@@ -1,0 +1,131 @@
+# Adapted from willfaust/Madeira v0.2.0 .github/workflows/build.yml
+name: Finish Madeira on one Mac
+on:
+  push:
+    branches: [finish-stable]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  app:
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env:
+      MADEIRA_RUNTIME_REUSE: '1'
+      MADEIRA_RUNTIME_SDK: f4d1acaa8ca6770ebfa7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: willfaust/Madeira
+          ref: 5fda6a0e9543e5de1df010aff35748ab913fd0d9
+          persist-credentials: false
+          submodules: recursive
+      - id: sdk
+        run: bash tools/build/ci-input-key.sh
+      - name: Recover LLVM outputs from this run
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 50309617177
+          github-token: ${{ github.token }}
+          name: native-llvm-f4d1acaa8ca6770ebfa7
+          path: toolchains
+      - name: Recover FEX outputs from this run
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 50309617177
+          github-token: ${{ github.token }}
+          name: native-fex-f4d1acaa8ca6770ebfa7
+          path: FEX/build-ios
+      - name: Recover i386 outputs from this run
+        id: transfer-i386
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 50309617177
+          github-token: ${{ github.token }}
+          name: native-i386-f4d1acaa8ca6770ebfa7
+          path: app/Madeira/i386-windows
+      # Independent caches retain libraries whose own build inputs have not changed.
+      - id: pins
+        run: |
+          echo "wine=$(git rev-parse HEAD:wine)" >> "$GITHUB_OUTPUT"
+          echo "dxmt=$(git rev-parse HEAD:dxmt)" >> "$GITHUB_OUTPUT"
+      # Seed the split caches only when every legacy input still matches.
+      - uses: actions/cache/restore@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-deps-v2-${{ hashFiles('build/gnutls-ios/**', 'build/ffmpeg/build.sh', 'build/ffmpeg/src/**', 'build/freetype-ios/build.sh', 'tools/build/build-freetype-ios.sh', 'tools/build/setup-llvm-mingw.sh') }}
+          path: |
+            toolchains/llvm-mingw-*
+            toolchains/gnutls-ios
+            build/gnutls-ios/obj/*.done
+            toolchains/ffmpeg-ios
+            build/ffmpeg/obj
+            build/freetype-ios/build
+            research/freetype
+      - id: cache-mingw
+        uses: actions/cache@v4
+        with:
+          key: mingw-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build/setup-llvm-mingw.sh') }}
+          path: toolchains/llvm-mingw-*
+      - id: cache-gnutls
+        uses: actions/cache@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-gnutls-${{ hashFiles('build/gnutls-ios/build.sh', 'build/gnutls-ios/src/**', 'tools/build/sync-gnutls-libs.sh') }}
+          path: |
+            toolchains/gnutls-ios
+            build/gnutls-ios/obj/*.done
+      - id: cache-ffmpeg
+        uses: actions/cache@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-ffmpeg-${{ hashFiles('build/ffmpeg/build.sh', 'build/ffmpeg/src/**') }}
+          path: |
+            toolchains/ffmpeg-ios
+            build/ffmpeg/obj
+      - id: cache-freetype
+        uses: actions/cache@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-freetype-${{ hashFiles('build/freetype-ios/build.sh', 'tools/build/build-freetype-ios.sh') }}
+          path: |
+            build/freetype-ios/build
+            research/freetype
+      - id: cache-rppairing
+        uses: actions/cache@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.rust }}-rppairing-${{ hashFiles('build/rppairing-ios/**', '.cargo/**', 'rust-toolchain', 'rust-toolchain.toml') }}
+          path: |
+            app/Madeira/libmadeira_rppairing.a
+            app/Madeira/legal/LICENSES-rppairing-crates.txt
+      - uses: actions/cache@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.key }}-wine-host-${{ steps.pins.outputs.wine }}-${{ hashFiles('tools/build/build-wine.sh', 'tools/build/setup-llvm-mingw.sh') }}
+          path: |
+            wine/build-macos
+            wine/build-arm64ec
+      - uses: actions/cache@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.graphics }}-dxmt-ios-${{ steps.pins.outputs.dxmt }}-${{ steps.pins.outputs.wine }}-${{ hashFiles('build/dxmt-ios/build.sh', 'build/dxmt-patches/**', 'tools/build/build-dxmt-ios.sh', 'tools/build/build-shader-headers.sh', 'tools/build/build-llvm-ios.sh', 'build/madeira-d3d12/deps.sh', 'madeira-d3d12/src/**', 'madeira-d3d12/tests/native/**', 'madeira-d3d12/third_party/**', 'app/Madeira/d3d12/**') }}
+          path: |
+            app/Madeira/libdxmt_combined.a
+            build/dxmt-ios/shader-headers
+      - name: Recover runtime components from this run
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 50309617177
+          github-token: ${{ github.token }}
+          pattern: runtime-*
+          path: .runtime-cache
+          merge-multiple: true
+      - name: Build or verify Direct3D 12
+        run: python3 tools/build/runtime-components.py build mesa-d3d12
+      - name: Build IPA
+        run: |
+          tools/build-ipa.sh
+          shasum -a 256 dist/Madeira.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Madeira-ipa
+          path: dist/Madeira.ipa
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
+
